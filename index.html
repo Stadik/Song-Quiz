@@ -61,7 +61,7 @@
 
   <textarea id="links" placeholder="Smells Like Teen Spirit; Nirvana&#10;Wonderwall; Oasis; 1995&#10;https://youtu.be/XXXXXXXXXXX; Titel; Interpret; Jahr"></textarea>
   <div>
-    <label>Ausschnitt-Länge in Sekunden (nur für YouTube-Songs): <input id="len" type="number" value="12" min="3" max="120"></label>
+    <label>Ausschnitt-Länge in Sekunden (nur für YouTube-Songs): <input id="len" type="number" value="30" min="3" max="120"></label>
   </div>
   <button id="go">Karten erzeugen</button>
   <button id="print" class="secondary">Drucken</button>
@@ -75,7 +75,7 @@
       <li><b>Doppelseitig:</b> im Druckdialog „Beidseitig“ wählen und an der <b>langen Kante</b> wenden. Dann liegen Code und Lösung genau hinter­einander.</li>
       <li><b>Oder einzeln:</b> Vorder- und Rückseiten als getrennte Blätter drucken, den Rückseiten-Bogen umdrehen wie eine Buchseite, aufkleben und ausschneiden.</li>
       <li>Skalierung auf <b>100 %</b> (nicht „Anpassen“) stellen und Kopf-/Fußzeilen ausschalten.</li>
-      <li>Das Jahr kommt von Apple (Veröffentlichung des Albums). Bei Neuauflagen oder Sammlern kann es abweichen: dann in der Auswahlliste die Original-Version wählen oder das Jahr als dritte Angabe eintragen.</li>
+      <li>Bei der Suche wird das Original bevorzugt: Remixe, Live-, Karaoke- und Akustik-Versionen kommen nach hinten (in der Auswahlliste mit ⚠ markiert), bei Gleichstand gewinnt die älteste Veröffentlichung. Das Jahr kommt von Apple (Veröffentlichung des Albums oder der Single). Stimmt es nicht, wähle in der Liste eine andere Version oder trage das Jahr als dritte Angabe ein.</li>
     </ul>
   </details>
 </div>
@@ -91,7 +91,8 @@ const PLAYER_YT_URL = new URL("play.html", location.href).href;
 const PLAYER_APPLE_URL = new URL("apple.html", location.href).href;
 const COLS = 3, ROWS = 4, PER_PAGE = COLS * ROWS;
 const SEARCH_DELAY_MS = 3200; // Apple erlaubt etwa 20 Anfragen pro Minute
-const BAD_WORDS = /karaoke|tribute|made famous|originally performed|instrumental|in the style of|cover version|lullaby|8-bit|piano version|party tyme/i;
+// Varianten, die nicht das Original sind (geprüft auf normalisiertem Text, nachdem der getippte Titel/Interpret entfernt wurde)
+const VARIANT_RE = /\b(remix|remixes|mix|edit|live|acoustic|instrumental|karaoke|tribute|cover|covers|sped up|slowed|reverb|nightcore|8d|rerecorded|re recorded|taylor s version|unplugged|demo|cappella|acapella|made famous|originally performed|lullaby|8 bit|piano|orchestral|club|dub|extended|bootleg|mashup|rework|vip|workout|party)\b/;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -121,20 +122,26 @@ function jsonp(url, timeoutMs = 10000) {
 async function searchApple(title, artist) {
   const term = [title, artist].filter(Boolean).join(" ");
   if (!term) return [];
-  const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=10&country=AT`);
+  // viele Treffer holen, damit das Original nicht zwischen Remixen verschwindet
+  const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=40&country=AT`);
   const nt = norm(title), na = norm(artist);
+  const cut = (text, needle) => (needle ? norm(text).split(needle).join(" ") : norm(text));
   const list = (data.results || []).filter((r) => r.trackId && r.previewUrl).map((r, i) => {
     const nName = norm(r.trackName), nArt = norm(r.artistName);
+    const extra = `${cut(r.trackName, nt)} ${cut(r.collectionName, nt)} ${cut(r.artistName, na)}`;
+    const variant = VARIANT_RE.test(extra);
     let score = 0;
     if (na && (nArt.includes(na) || na.includes(nArt))) score += 2;
     if (nt && nName.includes(nt)) score += 2;
-    if (BAD_WORDS.test(`${r.trackName} ${r.collectionName} ${r.artistName}`)) score -= 5; // Karaoke, Tribute usw. nach hinten
+    if (variant) score -= 5; // Remix, Live, Karaoke, Tribute usw. nach hinten
+    const year = (r.releaseDate || "").slice(0, 4);
     return {
-      score, i, trackId: r.trackId, trackName: r.trackName || "", artistName: r.artistName || "",
-      collectionName: r.collectionName || "", year: (r.releaseDate || "").slice(0, 4), previewUrl: r.previewUrl,
+      score, i, variant, yearNum: parseInt(year, 10) || 9999, trackId: r.trackId, trackName: r.trackName || "",
+      artistName: r.artistName || "", collectionName: r.collectionName || "", year, previewUrl: r.previewUrl,
     };
   });
-  list.sort((a, b) => b.score - a.score || a.i - b.i);
+  // beste Übereinstimmung zuerst, bei Gleichstand die älteste Veröffentlichung (= meist das Original)
+  list.sort((a, b) => b.score - a.score || a.yearNum - b.yearNum || a.i - b.i);
   return list.slice(0, 8);
 }
 
@@ -260,7 +267,7 @@ function renderList() {
       s.candidates.forEach((c, i) => {
         const o = document.createElement("option");
         o.value = String(i);
-        o.textContent = `${c.trackName} – ${c.artistName} · ${c.collectionName} (${c.year})`;
+        o.textContent = `${c.variant ? "⚠ " : ""}${c.trackName} – ${c.artistName} · ${c.collectionName} (${c.year})`;
         sel.appendChild(o);
       });
       sel.selectedIndex = s.sel;
@@ -296,7 +303,7 @@ function renderList() {
 async function run() {
   const lines = $("links").value.split("\n").map((s) => s.trim()).filter(Boolean);
   if (!lines.length) { $("msg").textContent = "Bitte zuerst Songs eintragen."; return; }
-  const len = Math.min(120, Math.max(3, Number($("len").value) || 12));
+  const len = Math.min(120, Math.max(3, Number($("len").value) || 30));
   $("go").disabled = true;
   $("msg").textContent = "";
   $("sheets").innerHTML = "";
