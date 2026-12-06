@@ -38,6 +38,7 @@
 
   #list { margin-top: 28px; font-size: 13px; }
   #list li { margin: 8px 0; }
+  .warn { color: #b00020; font-weight: 600; }
 
   @media print {
     @page { size: A4; margin: 0; }
@@ -75,7 +76,7 @@
       <li><b>Doppelseitig:</b> im Druckdialog „Beidseitig“ wählen und an der <b>langen Kante</b> wenden. Dann liegen Code und Lösung genau hinter­einander.</li>
       <li><b>Oder einzeln:</b> Vorder- und Rückseiten als getrennte Blätter drucken, den Rückseiten-Bogen umdrehen wie eine Buchseite, aufkleben und ausschneiden.</li>
       <li>Skalierung auf <b>100 %</b> (nicht „Anpassen“) stellen und Kopf-/Fußzeilen ausschalten.</li>
-      <li>Bei der Suche wird das Original bevorzugt: Remixe, Live-, Karaoke- und Akustik-Versionen kommen nach hinten (in der Auswahlliste mit ⚠ markiert), bei Gleichstand gewinnt die älteste Veröffentlichung. Das Jahr kommt von Apple (Veröffentlichung des Albums oder der Single). Stimmt es nicht, wähle in der Liste eine andere Version oder trage das Jahr als dritte Angabe ein.</li>
+      <li>Bei der Suche wird das Original bevorzugt: Remixe, Live-, Karaoke- und Akustik-Versionen kommen nach hinten (in der Auswahlliste mit ⚠ markiert), bei Gleichstand gewinnt die älteste Veröffentlichung. Das Jahr kommt von Apple (Veröffentlichung des Albums oder der Single). Gibt es denselben Titel vom selben Interpreten als zwei verschiedene Songs (z. B. 1971 und 2000), trage das Jahr als dritte Angabe ein: Dann wird die Version gewählt, die diesem Jahr am nächsten liegt. Findet Apple in Österreich keinen Treffer des richtigen Interpreten, wird automatisch der deutsche und US-Store gefragt.</li>
     </ul>
   </details>
 </div>
@@ -96,6 +97,15 @@ const VARIANT_RE = /\b(remix|remixes|mix|edit|live|acoustic|instrumental|karaoke
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+// Interpreten vergleichen: "&", "and", "und", "feat." und die Reihenfolge spielen keine Rolle
+const ARTIST_STOP = new Set(["and", "und", "the", "feat", "featuring", "ft", "with", "vs"]);
+const artistTokens = (s) => norm(s).split(" ").filter((t) => t && !ARTIST_STOP.has(t));
+function sameArtist(typed, apple) {
+  const A = artistTokens(typed), B = artistTokens(apple);
+  if (!A.length || !B.length) return false;
+  return A.every((t) => B.includes(t)) || B.every((t) => A.includes(t));
+}
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -119,30 +129,40 @@ function jsonp(url, timeoutMs = 10000) {
   });
 }
 
-async function searchApple(title, artist) {
+// Eine Suche in einem Apple-Store: liefert bewertete Kandidaten (noch unsortiert)
+async function searchStore(title, artist, country) {
   const term = [title, artist].filter(Boolean).join(" ");
   if (!term) return [];
   // viele Treffer holen, damit das Original nicht zwischen Remixen verschwindet
-  const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=40&country=AT`);
+  const data = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=40&country=${country}`);
   const nt = norm(title), na = norm(artist);
   const cut = (text, needle) => (needle ? norm(text).split(needle).join(" ") : norm(text));
-  const list = (data.results || []).filter((r) => r.trackId && r.previewUrl).map((r, i) => {
+  const offset = { AT: 0, DE: 100, US: 200 }[country] || 300;
+  return (data.results || []).filter((r) => r.trackId && r.previewUrl).map((r, i) => {
     const nName = norm(r.trackName), nArt = norm(r.artistName);
     const extra = `${cut(r.trackName, nt)} ${cut(r.collectionName, nt)} ${cut(r.artistName, na)}`;
     const variant = VARIANT_RE.test(extra);
+    const artistMatch = !na || sameArtist(artist, r.artistName);
     let score = 0;
-    if (na && (nArt.includes(na) || na.includes(nArt))) score += 2;
+    if (na && artistMatch) score += 2;
     if (nt && nName.includes(nt)) score += 2;
     if (variant) score -= 5; // Remix, Live, Karaoke, Tribute usw. nach hinten
     const year = (r.releaseDate || "").slice(0, 4);
     return {
-      score, i, variant, yearNum: parseInt(year, 10) || 9999, trackId: r.trackId, trackName: r.trackName || "",
-      artistName: r.artistName || "", collectionName: r.collectionName || "", year, previewUrl: r.previewUrl,
+      score, i: offset + i, variant, artistMatch, country, yearNum: parseInt(year, 10) || 9999,
+      trackId: r.trackId, trackName: r.trackName || "", artistName: r.artistName || "",
+      collectionName: r.collectionName || "", year, previewUrl: r.previewUrl,
     };
   });
-  // beste Übereinstimmung zuerst, bei Gleichstand die älteste Veröffentlichung (= meist das Original)
-  list.sort((a, b) => b.score - a.score || a.yearNum - b.yearNum || a.i - b.i);
-  return list.slice(0, 8);
+}
+
+// Beste Übereinstimmung zuerst. Bei Gleichstand: Jahr nahe am getippten Jahr, sonst die älteste Veröffentlichung (= meist das Original)
+function rankCandidates(list, yearHint) {
+  const seen = new Set();
+  const uniq = list.filter((c) => !seen.has(c.trackId) && seen.add(c.trackId));
+  const dist = (c) => (yearHint ? Math.abs(c.yearNum - yearHint) : c.yearNum);
+  uniq.sort((a, b) => b.score - a.score || dist(a) - dist(b) || a.i - b.i);
+  return uniq.slice(0, 8);
 }
 
 // ---- Eingabe ----
@@ -171,7 +191,7 @@ function view(s) {
     title: s.title || c.trackName,
     artist: s.artist || c.artistName,
     year,
-    url: `${PLAYER_APPLE_URL}?a=${c.trackId}${year ? "&y=" + encodeURIComponent(year) : ""}`,
+    url: `${PLAYER_APPLE_URL}?a=${c.trackId}${year ? "&y=" + encodeURIComponent(year) : ""}${c.country !== "AT" ? "&c=" + c.country : ""}`,
   };
 }
 
@@ -255,19 +275,22 @@ function renderList() {
   songs.forEach((s) => {
     const li = el("li");
     const sum = el("b");
+    const warn = el("span", "warn");
     const updateSum = () => {
       const v = view(s);
       sum.textContent = `${v.artist || "?"} – ${v.title || "?"} (${v.year || "?"})`;
+      const c = s.kind === "apple" ? s.candidates[s.sel] : null;
+      warn.textContent = c && s.artist && !c.artistMatch ? `  ⚠ Interpret bei Apple: „${c.artistName}“` : "";
     };
     updateSum();
-    li.appendChild(sum);
+    li.append(sum, warn);
 
     if (s.kind === "apple") {
       const sel = document.createElement("select");
       s.candidates.forEach((c, i) => {
         const o = document.createElement("option");
         o.value = String(i);
-        o.textContent = `${c.variant ? "⚠ " : ""}${c.trackName} – ${c.artistName} · ${c.collectionName} (${c.year})`;
+        o.textContent = `${c.variant ? "⚠ " : ""}${c.country !== "AT" ? "[" + c.country + "] " : ""}${c.trackName} – ${c.artistName} · ${c.collectionName} (${c.year})`;
         sel.appendChild(o);
       });
       sel.selectedIndex = s.sel;
@@ -317,8 +340,18 @@ async function run() {
     for (let i = 0; i < todo.length; i++) {
       const e = todo[i];
       if (i > 0) await sleep(SEARCH_DELAY_MS);
+      const hint = /^\d{4}$/.test(e.yearTyped) ? Number(e.yearTyped) : null; // getipptes Jahr wählt die passende Version
       $("progress").textContent = `Suche bei Apple … ${i + 1}/${todo.length}: ${e.title}`;
-      try { e.candidates = await searchApple(e.title, e.artist); } catch { e.candidates = []; }
+      let list = [];
+      try { list = await searchStore(e.title, e.artist, "AT"); } catch {}
+      // Kein Original des richtigen Interpreten gefunden? Dann zusätzlich den deutschen und den US-Store fragen
+      for (const country of ["DE", "US"]) {
+        if (!e.artist || list.some((c) => c.artistMatch && !c.variant)) break;
+        await sleep(SEARCH_DELAY_MS);
+        $("progress").textContent = `Suche bei Apple (${country}) … ${i + 1}/${todo.length}: ${e.title}`;
+        try { list = list.concat(await searchStore(e.title, e.artist, country)); } catch {}
+      }
+      e.candidates = rankCandidates(list, hint);
       e.sel = 0;
       if (!e.candidates.length) missing.push(e);
     }
@@ -326,10 +359,17 @@ async function run() {
     songs.forEach((s, i) => { s.n = i + 1; });
     renderSheets();
     renderList();
+    const notes = [];
     if (missing.length) {
-      $("msg").textContent = `Keine Hörprobe gefunden (${missing.length}). Bitte anders schreiben oder einen YouTube-Link verwenden:\n` +
-        missing.map((e) => [e.title, e.artist].filter(Boolean).join("; ")).join("\n");
+      notes.push(`Keine Hörprobe gefunden (${missing.length}). Bitte anders schreiben oder einen YouTube-Link verwenden:\n` +
+        missing.map((e) => [e.title, e.artist].filter(Boolean).join("; ")).join("\n"));
     }
+    const mismatch = songs.filter((x) => x.kind === "apple" && x.artist && !x.candidates[0].artistMatch);
+    if (mismatch.length) {
+      notes.push(`Bitte prüfen: Bei diesen Songs hat Apple keinen Treffer mit passendem Interpreten (⚠ in der Liste):\n` +
+        mismatch.map((x) => `${x.title}; ${x.artist}`).join("\n"));
+    }
+    $("msg").textContent = notes.join("\n\n");
   } finally {
     $("progress").textContent = "";
     $("go").disabled = false;
