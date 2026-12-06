@@ -13,7 +13,8 @@
   #cover { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px;
            font-size: 28px; font-weight: 600; color: #fff; cursor: pointer; white-space: pre-line;
            background: linear-gradient(135deg, #e62117, #7b1fa2); }
-  #playBtn { font-size: 18px; padding: 14px 32px; border: 0; border-radius: 40px; background: #e62117; color: #fff; cursor: pointer; margin: 20px 0 8px; }
+  button { font-size: 18px; padding: 14px 28px; border: 0; border-radius: 40px; background: #e62117; color: #fff; cursor: pointer; margin: 20px 6px 8px; }
+  button.secondary { background: #555; }
   #title { font-size: 20px; font-weight: 600; min-height: 1.4em; margin-top: 12px; }
   #status { font-size: 14px; opacity: .7; min-height: 1.4em; }
 </style>
@@ -22,7 +23,9 @@
 
 <h2>🎵 Song-Ratespiel</h2>
 <div id="playerWrap"><div id="player"></div><div id="cover">Lade Player …</div></div>
+<button id="revealBtn" style="display:none">👀 Auflösen</button>
 <button id="playBtn" style="display:none">🔁 Nochmal (neue Stelle)</button>
+<button id="closeBtn" class="secondary" style="display:none">✖ Tab schließen</button>
 <div id="title"></div>
 <div id="status">Lade Player …</div>
 
@@ -30,7 +33,7 @@
 // URL-Parameter: ?v=VIDEO_ID&len=SEKUNDEN
 const params = new URLSearchParams(location.search);
 const VIDEO_ID = params.get("v") || "";
-const SNIPPET_S = Math.min(120, Math.max(3, Number(params.get("len")) || 12));
+const SNIPPET_S = Math.min(120, Math.max(3, Number(params.get("len")) || 30));
 const END_BUFFER_S = 5;  // nicht in den letzten Sekunden des Songs starten
 const MIN_SONG_S = 45;   // alles Kürzere (oder mit anderer Video-ID) gilt als Werbung
 const GIVE_UP_S = 90;    // so lange auf den Song warten, dann trotzdem weitermachen
@@ -39,6 +42,8 @@ const SHOW_TITLE_IMMEDIATELY = false; // false: Titel und Video erscheinen erst 
 const COVER_TEXT = "🎵 Welcher Song ist das?";
 
 const btn = document.getElementById("playBtn");
+const revealBtn = document.getElementById("revealBtn");
+const closeBtn = document.getElementById("closeBtn");
 const statusEl = document.getElementById("status");
 const titleEl = document.getElementById("title");
 const coverEl = document.getElementById("cover");
@@ -90,7 +95,12 @@ function onStateChange(e) {
 }
 
 // Normalfall: Tipp auf die Abdeckung startet den Player per Code (stumm, Ton kommt nach dem Sprung)
-coverEl.addEventListener("click", () => { if (phase === "ready" && !directTap) startScripted(); });
+coverEl.addEventListener("click", () => {
+  if (phase === "ready" && !directTap) startScripted();
+  else if (phase === "stopped") reveal();
+});
+revealBtn.addEventListener("click", reveal);
+closeBtn.addEventListener("click", closeTab);
 btn.addEventListener("click", () => { if (directTap) location.reload(); else startScripted(); });
 
 function startScripted() {
@@ -127,6 +137,8 @@ function beginRound(m) {
   titleEl.textContent = "";
   songTitle = "";
   btn.style.display = "none";
+  revealBtn.style.display = "none";
+  closeBtn.style.display = "none";
   statusEl.textContent = "Lade …";
   navigator.wakeLock?.request("screen").then((l) => { wakeLock = l; }).catch(() => {});
   loop = setInterval(tick, TICK_MS);
@@ -142,11 +154,38 @@ function endRound(msg, again) {
   wakeLock?.release().catch(() => {});
 }
 
+// Zeit ist um: Video bleibt verdeckt, aufgelöst wird erst per Klick
 function finish() {
   player.pauseVideo();
-  endRound("⏸️ Pausiert – zum Wiederholen auf das Video tippen", true);
+  clearInterval(loop);
+  phase = "stopped";
+  setPassThrough(false);
+  coverEl.style.display = "flex";
+  coverEl.textContent = "⏹ Zeit abgelaufen\n(Tippen zum Auflösen)";
+  statusEl.textContent = "Zeit abgelaufen – zum Auflösen tippen.";
+  revealBtn.style.display = "inline-block";
+  btn.style.display = "none";
+  closeBtn.style.display = "none";
+  wakeLock?.release().catch(() => {});
+}
+
+function reveal() {
+  if (phase !== "stopped") return;
+  phase = "done";
   coverEl.style.display = "none";   // Video aufdecken
   titleEl.textContent = songTitle;  // Titel anzeigen
+  statusEl.textContent = "";
+  revealBtn.style.display = "none";
+  btn.style.display = "inline-block";
+  closeBtn.style.display = "inline-block";
+}
+
+// Schließen klappt nur, wenn der Browser es erlaubt (z. B. bei per QR-Code neu geöffneten Tabs)
+function closeTab() {
+  window.close();
+  setTimeout(() => {
+    statusEl.textContent = "Der Browser erlaubt das Schließen hier nicht – bitte den Tab von Hand schließen.";
+  }, 400);
 }
 
 function tick() {
