@@ -41,6 +41,7 @@
 <div id="status"></div>
 <button id="revealBtn" class="secondary" hidden>👀 Auflösen</button>
 <button id="againBtn" hidden>🔁 Nochmal anhören</button>
+<button id="closeBtn" class="secondary" hidden>✖ Tab schließen</button>
 
 <script>
 // URL-Parameter: ?a=APPLE_TRACK_ID&y=JAHR&c=LAND
@@ -52,7 +53,7 @@ const YEAR_PARAM = (params.get("y") || "").slice(0, 12);
 const $ = (id) => document.getElementById(id);
 const coverEl = $("cover"), artEl = $("art"), barEl = $("bar"), fillEl = $("fill"), infoEl = $("info");
 const yearEl = $("year"), titleEl = $("title"), artistEl = $("artist"), statusEl = $("status");
-const revealBtn = $("revealBtn"), againBtn = $("againBtn");
+const revealBtn = $("revealBtn"), againBtn = $("againBtn"), closeBtn = $("closeBtn");
 
 let audio, track, phase = "loading";
 const setStatus = (t) => { statusEl.textContent = t; };
@@ -91,7 +92,7 @@ async function load() {
   audio.preload = "auto";
   audio.src = track.previewUrl.replace(/^http:/, "https:");
   audio.addEventListener("timeupdate", onTime);
-  audio.addEventListener("ended", reveal);
+  audio.addEventListener("ended", stop);
   audio.addEventListener("error", () => { if (phase !== "revealed") fail("Die Hörprobe konnte nicht geladen werden."); });
   phase = "ready";
   coverEl.textContent = "▶️ Tippen zum Starten";
@@ -104,6 +105,7 @@ function play() {
   barEl.hidden = false;
   revealBtn.hidden = false;
   againBtn.hidden = true;
+  closeBtn.hidden = true;
   fillEl.style.width = "0%";
   if (audio.currentTime > 0) audio.currentTime = 0;
   // play() direkt im Tipp-Handler: erlaubt in allen Browsern, auch mit Ton
@@ -122,6 +124,17 @@ function onTime() {
   setStatus(`▶️ Läuft – noch ${Math.max(0, Math.ceil(d - audio.currentTime))} s`);
 }
 
+// Hörprobe zu Ende: nicht automatisch auflösen, sondern warten, bis jemand tippt
+function stop() {
+  if (phase !== "playing") return;
+  phase = "stopped";
+  coverEl.textContent = "⏹ Hörprobe zu Ende\n(Tippen zum Auflösen)";
+  fillEl.style.width = "100%";
+  revealBtn.hidden = false;
+  againBtn.hidden = false;
+  setStatus("Zeit abgelaufen – zum Auflösen tippen.");
+}
+
 function reveal() {
   if (phase === "revealed" || phase === "error") return;
   phase = "revealed";
@@ -138,11 +151,20 @@ function reveal() {
   barEl.hidden = true;
   revealBtn.hidden = true;
   againBtn.hidden = false;
+  closeBtn.hidden = false;
   setStatus("");
 }
 
-coverEl.addEventListener("click", () => { if (phase === "ready") play(); });
+coverEl.addEventListener("click", () => {
+  if (phase === "ready") play();
+  else if (phase === "stopped") reveal();
+});
 revealBtn.addEventListener("click", reveal);
+// Schließen klappt nur, wenn der Browser es erlaubt (z. B. bei per QR-Code neu geöffneten Tabs)
+closeBtn.addEventListener("click", () => {
+  window.close();
+  setTimeout(() => { setStatus("Der Browser erlaubt das Schließen hier nicht – bitte den Tab von Hand schließen."); }, 400);
+});
 againBtn.addEventListener("click", () => {
   artEl.hidden = true;
   infoEl.hidden = true;
